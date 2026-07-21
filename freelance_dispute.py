@@ -11,8 +11,7 @@ class FreelanceDispute(gl.Contract):
 
     next_id: u256
     disputes_resolved: u256
-    clients: TreeMap[u256, str]
-    freelancers: TreeMap[u256, str]
+    clients: TreeMap[u256, Address]
     client_cases: TreeMap[u256, str]
     freelancer_cases: TreeMap[u256, str]
     evidence_links: TreeMap[u256, str]
@@ -69,7 +68,7 @@ class FreelanceDispute(gl.Contract):
             if evidence_link:
                 try:
                     evidence = gl.nondet.web.render(evidence_link, mode="text")[:800]
-                except:
+                except Exception:
                     evidence = "No evidence link provided or link unavailable."
 
             prompt = f"""You are an impartial AI arbitrator on the GenLayer blockchain resolving a freelance dispute.
@@ -105,14 +104,30 @@ It is mandatory that you respond only using the JSON format above, nothing else.
 Your output must be only JSON without any formatting prefix or suffix.
 This result should be perfectly parsable by a JSON parser without errors."""
 
-            result = (
-                gl.nondet.exec_prompt(prompt)
-                .replace("```json", "")
-                .replace("```", "")
-            )
-            return json.loads(result)
+            result = gl.nondet.exec_prompt(prompt, response_format="json")
+            return result
 
-        result_json = gl.eq_principle.strict_eq(get_verdict)
+        # Both the live web fetch (evidence) and the LLM verdict are
+        # non-deterministic, so strict_eq (byte-for-byte match) would fail
+        # consensus almost every time. prompt_comparative lets validators
+        # judge whether independently-produced verdicts are equivalent
+        # under the stated principle instead of requiring identical text.
+        result_json = gl.eq_principle.prompt_comparative(
+            get_verdict,
+            principle="""
+            Both answers must be valid JSON with keys: verdict, split_percentage, reasoning.
+            The verdict (CLIENT, FREELANCER, or SPLIT) must match or be an equally reasonable
+            judgment given the same client case, freelancer case, and evidence. If verdict is
+            SPLIT, split_percentage should be within a similar range (+/- 15) between the two
+            answers. Differences in the exact wording of "reasoning" are fine as long as the
+            overall verdict and split percentage (if applicable) agree.
+            """,
+        )
+
+        if isinstance(result_json, str):
+            result_json = json.loads(
+                result_json.replace("```json", "").replace("```", "")
+            )
 
         verdict = str(result_json.get("verdict", "SPLIT")).upper()
         reasoning = str(result_json.get("reasoning", "Verdict issued by AI arbitrator."))
@@ -130,7 +145,7 @@ This result should be perfectly parsable by a JSON parser without errors."""
         return result_json
 
     @gl.public.view
-    def get_dispute(self, dispute_id: u256) -> dict[str, typing.Any]:
+    def get_dispute(self, dispute_id: u256) -> TreeMap[str, typing.Any]:
         return {
             "id": int(dispute_id),
             "client": self.clients[dispute_id],
@@ -145,7 +160,7 @@ This result should be perfectly parsable by a JSON parser without errors."""
         }
 
     @gl.public.view
-    def get_stats(self) -> dict[str, typing.Any]:
+    def get_stats(self) -> TreeMap[str, typing.Any]:
         return {
             "total_disputes": int(self.next_id) - 1,
             "disputes_resolved": int(self.disputes_resolved),
